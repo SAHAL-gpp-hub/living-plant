@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Living Plant — 3D Digital Twin</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      overflow: hidden;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 10px 20px;
+      background: #161b22;
+      border-bottom: 1px solid #30363d;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 1.1rem; font-weight: 600; }
+    #conn-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #f85149; flex-shrink: 0;
+      transition: background .4s;
+    }
+    #conn-dot.live { background: #3fb950; }
+
+    #main {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    #canvas-wrap {
+      flex: 1;
+      position: relative;
+    }
+    canvas { display: block; width: 100% !important; height: 100% !important; }
+
+    /* Status sidebar */
+    #sidebar {
+      width: 240px;
+      background: #161b22;
+      border-left: 1px solid #30363d;
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    .card {
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .card-label {
+      font-size: .7rem;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+      color: #8b949e;
+      margin-bottom: 4px;
+    }
+    .card-value {
+      font-size: 1.6rem;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .card-value.good   { color: #3fb950; }
+    .card-value.warn   { color: #d29922; }
+    .card-value.danger { color: #f85149; }
+
+    /* Progress bar */
+    .bar-wrap {
+      height: 6px;
+      background: #30363d;
+      border-radius: 3px;
+      margin-top: 6px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width .6s ease, background .6s ease;
+    }
+
+    #predict-card { font-size: .85rem; line-height: 1.5; }
+    #water-btn {
+      width: 100%;
+      padding: 9px;
+      border: none;
+      border-radius: 8px;
+      background: #1f6feb;
+      color: #fff;
+      font-size: .9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background .2s;
+    }
+    #water-btn:hover { background: #388bfd; }
+    #water-btn:disabled { background: #30363d; color: #8b949e; cursor: not-allowed; }
+
+    #pump-indicator {
+      text-align: center;
+      font-size: .8rem;
+      padding: 6px;
+      border-radius: 6px;
+      background: #21262d;
+      border: 1px solid #30363d;
+      transition: background .3s, border-color .3s;
+    }
+    #pump-indicator.active {
+      background: #0d419d33;
+      border-color: #1f6feb;
+      color: #79c0ff;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div id="conn-dot"></div>
+  <h1>🌱 Living Plant — Digital Twin</h1>
+</header>
+
+<div id="main">
+  <div id="canvas-wrap">
+    <canvas id="c"></canvas>
+  </div>
+
+  <aside id="sidebar">
+    <!-- Soil card -->
+    <div class="card">
+      <div class="card-label">Soil Moisture</div>
+      <div class="card-value" id="soil-val">—</div>
+      <div class="bar-wrap"><div class="bar-fill" id="soil-bar" style="width:0%;background:#3fb950"></div></div>
+    </div>
+
+    <!-- Tank card -->
+    <div class="card">
+      <div class="card-label">Water Tank</div>
+      <div class="card-value" id="tank-val">—</div>
+      <div class="bar-wrap"><div class="bar-fill" id="tank-bar" style="width:0%;background:#388bfd"></div></div>
+    </div>
+
+    <!-- Temp / Hum -->
+    <div class="card" style="display:flex;gap:12px;">
+      <div style="flex:1">
+        <div class="card-label">Temp</div>
+        <div class="card-value good" id="temp-val" style="font-size:1.3rem">—</div>
+      </div>
+      <div style="flex:1">
+        <div class="card-label">Humidity</div>
+        <div class="card-value good" id="hum-val" style="font-size:1.3rem">—</div>
+      </div>
+    </div>
+
+    <!-- Pump status -->
+    <div id="pump-indicator">💧 Pump: <span id="pump-val">off</span></div>
+
+    <!-- Prediction -->
+    <div class="card" id="predict-card">
+      <div class="card-label">Prediction</div>
+      <div id="predict-val" style="color:#8b949e">Waiting for data…</div>
+    </div>
+
+    <!-- Manual water button -->
+    <button id="water-btn" disabled>💧 Water Now</button>
+  </aside>
+</div>
+
+<!-- Three.js r128 from cdnjs -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+'use strict';
+
+// ── Three.js Scene Setup ────────────────────────────────────────────────────
+const canvas   = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+
+const scene  = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog        = new THREE.Fog(0x0d1117, 12, 22);
+
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+camera.position.set(0, 3, 8);
+camera.lookAt(0, 1.5, 0);
+
+// Resize handler
+function resize() {
+  const wrap = document.getElementById('canvas-wrap');
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Lighting ─────────────────────────────────────────────────────────────────
+const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambient);
+
+const sun = new THREE.DirectionalLight(0xfff8e7, 1.2);
+sun.position.set(4, 8, 5);
+sun.castShadow = true;
+scene.add(sun);
+
+const fill = new THREE.PointLight(0x88aaff, 0.4, 20);
+fill.position.set(-3, 4, -3);
+scene.add(fill);
+
+// ── Materials ─────────────────────────────────────────────────────────────────
+const MAT = {
+  pot:      new THREE.MeshStandardMaterial({ color: 0x8B4513, roughness: .9 }),
+  soil:     new THREE.MeshStandardMaterial({ color: 0x5a3d1e, roughness: 1 }),
+  stem:     new THREE.MeshStandardMaterial({ color: 0x228B22, roughness: .7 }),
+  leaf:     new THREE.MeshStandardMaterial({ color: 0x32CD32, roughness: .6, side: THREE.DoubleSide }),
+  tank:     new THREE.MeshStandardMaterial({ color: 0x388bfd, transparent: true, opacity: 0.35, roughness: .1 }),
+  tankFill: new THREE.MeshStandardMaterial({ color: 0x1f6feb, transparent: true, opacity: 0.55 }),
+  tankWire: new THREE.MeshBasicMaterial({ color: 0x58a6ff, wireframe: true }),
+  ground:   new THREE.MeshStandardMaterial({ color: 0x161b22, roughness: 1 }),
+};
+
+// ── Ground plane ─────────────────────────────────────────────────────────────
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), MAT.ground);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ── Pot ──────────────────────────────────────────────────────────────────────
+const potGeo = new THREE.CylinderGeometry(0.9, 0.7, 1.2, 20);
+const pot    = new THREE.Mesh(potGeo, MAT.pot);
+pot.position.y = 0.6;
+pot.castShadow = true;
+pot.receiveShadow = true;
+scene.add(pot);
+
+// Soil surface inside pot
+const soilSurface = new THREE.Mesh(new THREE.CircleGeometry(0.87, 20), MAT.soil);
+soilSurface.rotation.x = -Math.PI / 2;
+soilSurface.position.y = 1.21;
+scene.add(soilSurface);
+
+// ── Plant (stem + leaves) ────────────────────────────────────────────────────
+// Stem
+const stem = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.06, 0.09, 1.8, 10),
+  MAT.stem
+);
+stem.position.set(0, 2.1, 0);
+stem.castShadow = true;
+scene.add(stem);
+
+// Leaves — three pairs at different heights and angles
+const LEAF_SHAPE = new THREE.PlaneGeometry(0.8, 1.2);
+const leaves = [];
+
+function addLeaf(angle, heightY, tiltFwd) {
+  const leaf = new THREE.Mesh(LEAF_SHAPE, MAT.leaf);
+  leaf.position.set(
+    Math.sin(angle) * 0.5,
+    heightY,
+    Math.cos(angle) * 0.5
+  );
+  leaf.rotation.y = angle;
+  leaf.rotation.z = tiltFwd;
+  leaf.castShadow = true;
+  scene.add(leaf);
+  leaves.push({ mesh: leaf, baseRotZ: tiltFwd, angle });
+  return leaf;
+}
+
+// Upper leaves
+addLeaf(0,           3.2,  -0.5);
+addLeaf(Math.PI,     3.2,   0.5);
+// Mid leaves
+addLeaf(Math.PI/2,   2.7,  -0.4);
+addLeaf(-Math.PI/2,  2.7,   0.4);
+// Lower leaves
+addLeaf(Math.PI/4,   2.2,  -0.3);
+addLeaf(-Math.PI*0.75, 2.2, 0.3);
+
+// ── Water Tank (right side) ──────────────────────────────────────────────────
+const TANK_W = 1.2, TANK_H = 2.0, TANK_D = 0.8;
+const tankGroup = new THREE.Group();
+tankGroup.position.set(2.8, TANK_H / 2, 0);
+scene.add(tankGroup);
+
+// Glass shell
+const tankShell = new THREE.Mesh(
+  new THREE.BoxGeometry(TANK_W, TANK_H, TANK_D),
+  MAT.tank
+);
+tankGroup.add(tankShell);
+
+// Wireframe outline
+const tankWire = new THREE.Mesh(
+  new THREE.BoxGeometry(TANK_W + 0.01, TANK_H + 0.01, TANK_D + 0.01),
+  MAT.tankWire
+);
+tankGroup.add(tankWire);
+
+// Water fill mesh — sits at the bottom of the tank, scales upward
+const tankFillMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(TANK_W - 0.06, TANK_H - 0.06, TANK_D - 0.06),
+  MAT.tankFill
+);
+tankFillMesh.position.y = 0; // centred in group; we scale scaleY to shrink it
+tankGroup.add(tankFillMesh);
+
+// Tank label
+// (plain div overlay via CSS would be cleaner; we skip Three.js sprites for simplicity)
+
+// ── Animation state ───────────────────────────────────────────────────────────
+let targetDroop     = 0;    // 0 = upright, 1 = fully drooped
+let currentDroop    = 0;
+let targetTankFill  = 1;    // 0-1 fill ratio
+let currentTankFill = 1;
+
+function applyPlantState(droop) {
+  // Droop: rotate leaves downward and darken colour
+  const droopRadians = droop * 0.7; // max 40° droop
+  leaves.forEach(({ mesh, baseRotZ, angle }) => {
+    const sign = baseRotZ > 0 ? 1 : -1;
+    mesh.rotation.z = baseRotZ + sign * droopRadians;
+  });
+  // Stem tilts slightly
+  stem.rotation.z = droop * 0.12;
+
+  // Colour shifts from healthy green → yellow-brown as droop increases
+  const healthy  = new THREE.Color(0x32CD32);
+  const stressed = new THREE.Color(0x8B7355);
+  const stemH    = new THREE.Color(0x228B22);
+  const stemS    = new THREE.Color(0x6B4423);
+
+  MAT.leaf.color.lerpColors(healthy, stressed, droop);
+  MAT.stem.color.lerpColors(stemH,   stemS,    droop * 0.5);
+}
+
+function applyTankState(fill) {
+  // Scale the fill mesh: fill=1 means full height, fill=0 means empty
+  // The mesh is centred in the group; pivot the scale from the bottom
+  const clamped = Math.max(0.001, fill);
+  tankFillMesh.scale.y = clamped;
+  // Shift down so it grows from the bottom of the tank
+  tankFillMesh.position.y = (clamped - 1) * (TANK_H - 0.06) / 2;
+
+  // Colour shifts blue → red as tank drains
+  const blue = new THREE.Color(0x1f6feb);
+  const red  = new THREE.Color(0xf85149);
+  MAT.tankFill.color.lerpColors(blue, red, 1 - fill);
+}
+
+// ── Render loop ───────────────────────────────────────────────────────────────
+let lastTime = 0;
+function animate(time) {
+  requestAnimationFrame(animate);
+
+  const dt = Math.min((time - lastTime) / 1000, 0.1); // seconds, capped
+  lastTime = time;
+
+  // Smooth interpolation (expo-like)
+  const lerpK = 1 - Math.pow(0.02, dt);
+  currentDroop   += (targetDroop   - currentDroop)   * lerpK;
+  currentTankFill += (targetTankFill - currentTankFill) * lerpK;
+
+  applyPlantState(currentDroop);
+  applyTankState(currentTankFill);
+
+  // Gentle idle sway
+  const t = time * 0.001;
+  stem.rotation.x   = Math.sin(t * 0.7) * 0.02;
+  leaves.forEach(({ mesh }, i) => {
+    mesh.rotation.x = Math.sin(t * 0.5 + i) * 0.03;
+  });
+
+  renderer.render(scene, camera);
+}
+animate(0);
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+const connDot   = document.getElementById('conn-dot');
+const waterBtn  = document.getElementById('water-btn');
+
+let ws = null;
+let reconnectTimer = null;
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ui`);
+
+  ws.addEventListener('open', () => {
+    connDot.classList.add('live');
+    waterBtn.disabled = false;
+    console.log('[ui] WebSocket connected');
+  });
+
+  ws.addEventListener('close', () => {
+    connDot.classList.remove('live');
+    waterBtn.disabled = true;
+    console.log('[ui] WebSocket closed, reconnecting in 3s');
+    reconnectTimer = setTimeout(connectWS, 3000);
+  });
+
+  ws.addEventListener('error', () => {
+    ws.close();
+  });
+
+  ws.addEventListener('message', (evt) => {
+    let data;
+    try { data = JSON.parse(evt.data); } catch { return; }
+    updateUI(data);
+  });
+}
+
+// ── UI Update ─────────────────────────────────────────────────────────────────
+function colorClass(value, goodMin, warnMin) {
+  if (value >= goodMin) return 'good';
+  if (value >= warnMin) return 'warn';
+  return 'danger';
+}
+
+function updateUI(d) {
+  // Soil
+  const soilEl = document.getElementById('soil-val');
+  soilEl.textContent = `${d.soil}%`;
+  soilEl.className   = 'card-value ' + colorClass(d.soil, 45, 30);
+  const soilBar      = document.getElementById('soil-bar');
+  soilBar.style.width      = `${d.soil}%`;
+  soilBar.style.background = d.soil >= 45 ? '#3fb950' : d.soil >= 30 ? '#d29922' : '#f85149';
+
+  // Tank
+  const tankEl = document.getElementById('tank-val');
+  tankEl.textContent = `${d.tank}%`;
+  tankEl.className   = 'card-value ' + colorClass(d.tank, 30, 15);
+  const tankBar      = document.getElementById('tank-bar');
+  tankBar.style.width      = `${d.tank}%`;
+  tankBar.style.background = d.tank >= 30 ? '#388bfd' : d.tank >= 15 ? '#d29922' : '#f85149';
+
+  // Temp / Hum
+  document.getElementById('temp-val').textContent = `${d.temp}°C`;
+  document.getElementById('hum-val').textContent  = `${d.hum}%`;
+
+  // Pump
+  const pumpInd = document.getElementById('pump-indicator');
+  const pumpVal = document.getElementById('pump-val');
+  if (d.pump) {
+    pumpInd.classList.add('active');
+    pumpVal.textContent = 'ON 💧';
+  } else {
+    pumpInd.classList.remove('active');
+    pumpVal.textContent = 'off';
+  }
+
+  // Prediction
+  const predEl = document.getElementById('predict-val');
+  if (d.predictHours != null) {
+    const h = d.predictHours;
+    predEl.textContent = `⏱ Dry in ~${h} h`;
+    predEl.style.color = h < 1 ? '#f85149' : h < 3 ? '#d29922' : '#3fb950';
+  } else {
+    predEl.textContent = '✅ Stable / rising';
+    predEl.style.color = '#3fb950';
+  }
+
+  // 3D targets
+  targetDroop    = d.soil < 30 ? 1 : d.soil < 45 ? 0.4 : 0;
+  targetTankFill = Math.max(0, d.tank) / 100;
+}
+
+// ── Manual water button ───────────────────────────────────────────────────────
+waterBtn.addEventListener('click', () => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ cmd: 'water' }));
+    waterBtn.textContent = '💧 Sent!';
+    setTimeout(() => { waterBtn.textContent = '💧 Water Now'; }, 2000);
+  }
+});
+
+// ── Start ─────────────────────────────────────────────────────────────────────
+connectWS();
+</script>
+</body>
+</html>
