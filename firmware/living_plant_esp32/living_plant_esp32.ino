@@ -52,27 +52,34 @@
 #define SEND_INTERVAL_MS  2000UL    // JSON send interval
 
 // ── EEPROM layout ────────────────────────────────────────────────────────────
-// Address 0: soilDry (int, 4 bytes)
-// Address 4: soilWet (int, 4 bytes)
-// Address 8: tankEmpty (int, 4 bytes)
-// Address 12: tankFull (int, 4 bytes)
+// A magic number is stored first; if it doesn't match we know EEPROM is blank
+// or corrupted and we fall back to safe defaults.
+// Address 0:  magic   (uint32_t, 4 bytes) = 0xB10C
+// Address 4:  soilDry (int16_t,  2 bytes)
+// Address 6:  soilWet (int16_t,  2 bytes)
+// Address 8:  tankEmpty (int16_t, 2 bytes)
+// Address 10: tankFull  (int16_t, 2 bytes)
 #define EEPROM_SIZE       16
-#define ADDR_SOIL_DRY     0
-#define ADDR_SOIL_WET     4
-#define ADDR_TANK_EMPTY   8
-#define ADDR_TANK_FULL    12
+#define CAL_MAGIC         0xB10CUL
 
 // ── Default calibration values (before first calibration) ────────────────────
-#define DEFAULT_SOIL_DRY    3200
-#define DEFAULT_SOIL_WET    1200
+#define DEFAULT_SOIL_DRY    3000
+#define DEFAULT_SOIL_WET    1300
 #define DEFAULT_TANK_EMPTY  200
-#define DEFAULT_TANK_FULL   2800
+#define DEFAULT_TANK_FULL   2200
 
 // ── Globals ──────────────────────────────────────────────────────────────────
 DHT dht(PIN_DHT, DHT11);
 WebSocketsClient wsClient;
 
-int soilDry, soilWet, tankEmpty, tankFull;  // calibration values from EEPROM
+// Calibration struct — mirrors your original's layout with magic-number safety
+struct Cal {
+  uint32_t magic;    // must equal CAL_MAGIC; detects blank/corrupt EEPROM
+  int16_t  soilDry;
+  int16_t  soilWet;
+  int16_t  tankEmpty;
+  int16_t  tankFull;
+} cal;
 
 bool pumpActive = false;
 unsigned long pumpStartMs = 0;
@@ -83,62 +90,59 @@ bool wsConnected = false;
 bool manualWaterRequested = false;  // set by incoming WebSocket cmd
 
 // ── EEPROM helpers ───────────────────────────────────────────────────────────
-void eepromWriteInt(int addr, int val) {
-  EEPROM.put(addr, val);
+void saveCal() {
+  EEPROM.put(0, cal);
   EEPROM.commit();
-}
-
-int eepromReadInt(int addr) {
-  int val;
-  EEPROM.get(addr, val);
-  return val;
 }
 
 void loadCalibration() {
   EEPROM.begin(EEPROM_SIZE);
-  soilDry   = eepromReadInt(ADDR_SOIL_DRY);
-  soilWet   = eepromReadInt(ADDR_SOIL_WET);
-  tankEmpty = eepromReadInt(ADDR_TANK_EMPTY);
-  tankFull  = eepromReadInt(ADDR_TANK_FULL);
-
-  // Sanity-check: if values are uninitialised (0 or 0xFFFF), use defaults
-  if (soilDry == 0 || soilDry == 0xFFFF || soilWet == 0 || soilWet == 0xFFFF) {
-    soilDry   = DEFAULT_SOIL_DRY;
-    soilWet   = DEFAULT_SOIL_WET;
-    tankEmpty = DEFAULT_TANK_EMPTY;
-    tankFull  = DEFAULT_TANK_FULL;
-    Serial.println("[cal] EEPROM empty, using defaults");
+  EEPROM.get(0, cal);
+  // Magic number check: if blank or corrupted, load safe defaults
+  if (cal.magic != CAL_MAGIC) {
+    cal = { CAL_MAGIC, DEFAULT_SOIL_DRY, DEFAULT_SOIL_WET,
+                       DEFAULT_TANK_EMPTY, DEFAULT_TANK_FULL };
+    saveCal();
+    Serial.println("[cal] EEPROM blank/corrupt — loaded defaults, please calibrate");
   } else {
     Serial.printf("[cal] Loaded: soilDry=%d soilWet=%d tankEmpty=%d tankFull=%d\n",
-                  soilDry, soilWet, tankEmpty, tankFull);
+                  cal.soilDry, cal.soilWet, cal.tankEmpty, cal.tankFull);
   }
 }
 
 // ── Sensor reading ───────────────────────────────────────────────────────────
+/**
+ * Average 16 ADC reads to fight the ESP32's notoriously noisy ADC.
+ * Your original used this technique — it's genuinely better than a single read.
+ */
+int avgRead(int pin) {
+  long sum = 0;
+  for (int i = 0; i < 16; i++) { sum += analogRead(pin); delay(2); }
+  return (int)(sum / 16);
+}
+
 int readSoilRaw() {
-  // Power the sensor for a brief moment before sampling.
-  // GPIO 25 is used as digital output (NOT as ADC2) so WiFi coexists.
+  // Power the sensor, wait 60 ms for LM393 output to fully stabilise, then sample.
+  // 60 ms (from your original) is safer than 10 ms — the comparator can be slow.
   digitalWrite(PIN_SOIL_PWR, HIGH);
-  delay(10);  // settle time: LM393 output stabilises in ~5 ms
-  int raw = analogRead(PIN_SOIL_AO);
+  delay(60);
+  int raw = avgRead(PIN_SOIL_AO);
   digitalWrite(PIN_SOIL_PWR, LOW);  // cut power to slow electrolysis
   return raw;
 }
 
 int readTankRaw() {
-  return analogRead(PIN_TANK_AO);
+  return avgRead(PIN_TANK_AO);
 }
 
 // Map raw ADC to 0-100%, clamped, with inversion for soil (dry = high ADC)
 int toSoilPct(int raw) {
-  // soilDry > soilWet, so we invert: pct = 100*(raw - soilDry)/(soilWet - soilDry)
-  // which equals map(raw, soilDry, soilWet, 0, 100) with the high/low swapped
-  int pct = map(raw, soilDry, soilWet, 0, 100);
+  int pct = map(raw, cal.soilDry, cal.soilWet, 0, 100);
   return constrain(pct, 0, 100);
 }
 
 int toTankPct(int raw) {
-  int pct = map(raw, tankEmpty, tankFull, 0, 100);
+  int pct = map(raw, cal.tankEmpty, cal.tankFull, 0, 100);
   return constrain(pct, 0, 100);
 }
 
@@ -232,27 +236,15 @@ void sendData(int soilPct, int tankPct, float temp, float hum, bool pump,
 // ── Serial calibration ───────────────────────────────────────────────────────
 void handleCalibration(char cmd, int soilRaw, int tankRaw) {
   switch (cmd) {
-    case 'd':
-      soilDry = soilRaw;
-      eepromWriteInt(ADDR_SOIL_DRY, soilDry);
-      Serial.printf("[cal] soilDry = %d (saved)\n", soilDry);
-      break;
-    case 'w':
-      soilWet = soilRaw;
-      eepromWriteInt(ADDR_SOIL_WET, soilWet);
-      Serial.printf("[cal] soilWet = %d (saved)\n", soilWet);
-      break;
-    case 'e':
-      tankEmpty = tankRaw;
-      eepromWriteInt(ADDR_TANK_EMPTY, tankEmpty);
-      Serial.printf("[cal] tankEmpty = %d (saved)\n", tankEmpty);
-      break;
-    case 'f':
-      tankFull = tankRaw;
-      eepromWriteInt(ADDR_TANK_FULL, tankFull);
-      Serial.printf("[cal] tankFull = %d (saved)\n", tankFull);
-      break;
+    case 'd': cal.soilDry   = soilRaw;  break;
+    case 'w': cal.soilWet   = soilRaw;  break;
+    case 'e': cal.tankEmpty = tankRaw;  break;
+    case 'f': cal.tankFull  = tankRaw;  break;
+    default:  return;  // ignore other keys
   }
+  saveCal();
+  Serial.printf("[cal] Saved '%c'. dry=%d wet=%d empty=%d full=%d\n",
+                cmd, cal.soilDry, cal.soilWet, cal.tankEmpty, cal.tankFull);
 }
 
 // ── WiFi connect ─────────────────────────────────────────────────────────────
