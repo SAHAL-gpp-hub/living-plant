@@ -43,19 +43,30 @@ function saveHistory(history) {
   fs.renameSync(tmpFile, HISTORY_FILE);
 }
 
+let lastAppendTime = 0;
+const MIN_LOG_INTERVAL_MS = 30 * 1000; // Log history at most once every 30 seconds
+
 /**
  * Append a new sensor reading.
+ * Writes to disk at most once every 30 seconds (unless force=true).
  * Prunes entries older than 7 days before writing.
  *
  * @param {object} data  — raw device JSON (soil, tank, temp, hum, pump, ...)
- * @returns {object}     — the stored entry (with ts added)
+ * @param {boolean} [force=false] — bypass interval check
+ * @returns {object|null} — the stored entry (with ts added), or null if throttled
  */
-function appendReading(data) {
+function appendReading(data, force = false) {
+  const now = Date.now();
+  if (!force && (now - lastAppendTime < MIN_LOG_INTERVAL_MS)) {
+    return null;
+  }
+  lastAppendTime = now;
+
   const history = loadHistory();
-  const entry   = { ts: Date.now(), ...data };
+  const entry   = { ts: now, ...data };
   history.push(entry);
 
-  const cutoff = Date.now() - SEVEN_DAYS_MS;
+  const cutoff = now - SEVEN_DAYS_MS;
   const pruned = history.filter(r => r.ts >= cutoff);
   saveHistory(pruned);
   return entry;

@@ -18,21 +18,27 @@
  *   insufficient data, or already below 30%.
  */
 function predictDryTime(readings) {
-  // Need at least 3 points for a meaningful regression
-  if (!readings || readings.length < 3) return null;
+  // Must have at least 10 readings
+  if (!readings || readings.length < 10) return null;
 
   const now = Date.now();
-  const ONE_HOUR_MS = 60 * 60 * 1000;
+  const ONE_HOUR_MS    = 60 * 60 * 1000;
+  const TEN_MINUTES_MS = 10 * 60 * 1000;
 
   // Only consider readings from the last hour (older data is too stale)
   const recent = readings.filter(r => (now - r.ts) <= ONE_HOUR_MS);
-  if (recent.length < 3) return null;
+  if (recent.length < 10) return null;
+
+  // Readings must span at least 10 minutes
+  const sorted = recent.slice().sort((a, b) => a.ts - b.ts);
+  const timeSpanMs = sorted[sorted.length - 1].ts - sorted[0].ts;
+  if (timeSpanMs < TEN_MINUTES_MS) return null;
 
   // Express time as minutes from the first reading in the window.
   // This keeps numbers small and avoids floating-point precision issues.
-  const t0 = recent[0].ts;
-  const xs = recent.map(r => (r.ts - t0) / 60000); // minutes
-  const ys = recent.map(r => r.soil);
+  const t0 = sorted[0].ts;
+  const xs = sorted.map(r => (r.ts - t0) / 60000); // minutes
+  const ys = sorted.map(r => r.soil);
   const n  = xs.length;
 
   const sumX  = xs.reduce((a, b) => a + b, 0);

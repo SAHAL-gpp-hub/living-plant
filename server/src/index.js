@@ -114,7 +114,7 @@ wss.on('connection', (ws, req) => {
       deviceOnline = true;
       resetDeviceWatchdog();
 
-      // Persist reading
+      // Persist reading (throttled to at most once every 30 s)
       appendReading(data);
 
       // Run prediction on the last hour of soil readings

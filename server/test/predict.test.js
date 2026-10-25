@@ -84,3 +84,25 @@ test('returns null when all readings are older than 1 hour', () => {
   const readings = makeReadings(60, -0.5, 20, 3, 2 * 60 * 60 * 1000);
   assert.strictEqual(predictDryTime(readings), null, 'stale data should yield null');
 });
+
+// ── Test 6: enough points but spanning under 10 minutes returns null ─────────
+test('enough points but spanning under 10 minutes returns null', () => {
+  // 15 readings spaced 30 seconds (0.5 min) apart → span = 14 * 0.5 = 7 minutes (< 10 min)
+  const readings = makeReadings(70, -0.5, 15, 0.5);
+  assert.strictEqual(predictDryTime(readings), null, '15 readings spanning 7 min (< 10 min) should yield null');
+});
+
+// ── Test 7: 10+ points over 30 minutes falling gives a sensible hours value ───
+test('10+ points over 30 minutes falling gives a sensible hours value', () => {
+  // 16 readings spaced 2 minutes apart → span = 15 * 2 = 30 minutes
+  // Starting at 75%, falling 0.5%/min.
+  // At the 16th reading (30 min in): soil is at 75 - 0.5*30 = 60%.
+  // Crossing 30% needs (60 - 30) / 0.5 = 60 minutes = 1.0 hour.
+  const readings = makeReadings(75, -0.5, 16, 2);
+  const result   = predictDryTime(readings);
+
+  assert.ok(result !== null,            'should return a number, not null');
+  assert.ok(typeof result === 'number', 'result should be a number');
+  assert.ok(result > 0,                 `hours should be positive, got ${result}`);
+  assert.ok(result >= 0.8 && result <= 1.2, `expected ~1.0 h, got ${result} h`);
+});
