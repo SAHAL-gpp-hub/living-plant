@@ -209,16 +209,21 @@ void handleCalibration(char cmd, int soilRaw, int tankRaw) {
 // ── WiFi connect ─────────────────────────────────────────────────────────────
 void connectWiFi() {
   Serial.printf("[wifi] Connecting to %s", WIFI_SSID);
-  WiFi.disconnect(true);
-  delay(100);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // Disable power save; prevents iPhone hotspot from dropping connection
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setSleep(false);  // Disable power save; prevents iPhone hotspot from dropping connection
+
+  int dots = 0;
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
+    dots++;
+    if (dots % 40 == 0) {
+      Serial.printf("\n[wifi] Still connecting to %s (status=%d)...\n", WIFI_SSID, (int)WiFi.status());
+    }
   }
+  WiFi.setSleep(false);
   Serial.printf("\n[wifi] Connected, IP: %s\n", WiFi.localIP().toString().c_str());
 }
 
