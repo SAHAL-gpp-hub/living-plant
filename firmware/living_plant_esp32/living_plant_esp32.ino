@@ -1,13 +1,12 @@
 /*
  * living_plant_esp32.ino
- * Living Plant — ESP32 firmware
+ * Living Plant — ESP32 firmware (monitor-only, no pump)
  *
  * Hardware:
  *   Soil moisture (LM393 AO)  → GPIO 34  (ADC1_CH6)
  *   Soil sensor power          → GPIO 25  (digital OUT, avoids ADC2)
  *   HW-038 tank level signal  → GPIO 35  (ADC1_CH7)
  *   DHT11 data                → GPIO 27
- *   Relay IN (active-LOW)     → GPIO 26
  *   LED Green                 → GPIO 16
  *   LED Yellow                → GPIO 17
  *   LED Red                   → GPIO 18
@@ -37,18 +36,14 @@
 #define PIN_SOIL_PWR    25   // Digital output: powers soil module (gated to reduce electrolysis)
 #define PIN_TANK_AO     35   // ADC1: water tank level analog signal
 #define PIN_DHT         27   // DHT11 data
-#define PIN_RELAY       26   // Relay IN — active-LOW (LOW = pump on)
 #define PIN_LED_GREEN   16
 #define PIN_LED_YELLOW  17
 #define PIN_LED_RED     18
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
-#define SOIL_DRY_PCT      30   // % below which auto-water triggers
+#define SOIL_DRY_PCT      30   // % below which soil is considered dry
 #define SOIL_WARN_PCT     45   // % below which yellow LED lights
-#define TANK_LOW_PCT      15   // % below which pump is blocked and red LED on
-#define TANK_HARD_STOP    5    // % at or below which pump is hard-stopped absolutely
-#define PUMP_RUN_MS       4000UL  // 4 seconds per watering cycle
-#define PUMP_LOCKOUT_MS   1800000UL  // 30 minutes between auto-water events
+#define TANK_LOW_PCT      15   // % below which red LED lights
 #define SEND_INTERVAL_MS  2000UL    // JSON send interval
 
 // ── EEPROM layout ────────────────────────────────────────────────────────────
@@ -81,13 +76,7 @@ struct Cal {
   int16_t  tankFull;
 } cal;
 
-bool pumpActive = false;
-unsigned long pumpStartMs = 0;
-unsigned long lastPumpMs  = 0;  // when the last auto-pump event started
-unsigned long lastSendMs  = 0;
-
-bool wsConnected = false;
-bool manualWaterRequested = false;  // set by incoming WebSocket cmd
+unsigned long lastSendMs = 0;
 
 // ── EEPROM helpers ───────────────────────────────────────────────────────────
 void saveCal() {
@@ -163,50 +152,15 @@ void updateLEDs(int soilPct, int tankPct) {
   }
 }
 
-// ── Pump control ─────────────────────────────────────────────────────────────
-void startPump() {
-  // Relay is active-LOW: driving IN LOW closes COM→NO, completing pump circuit
-  digitalWrite(PIN_RELAY, LOW);
-  pumpActive   = true;
-  pumpStartMs  = millis();
-  Serial.println("[pump] ON");
-}
-
-void stopPump() {
-  digitalWrite(PIN_RELAY, HIGH);  // open relay
-  if (pumpActive) {
-    lastPumpMs = millis();  // record when we last ran (for lockout timer)
-    Serial.println("[pump] OFF");
-  }
-  pumpActive = false;
-}
-
 // ── WebSocket event handler ──────────────────────────────────────────────────
-void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
+void onWs(WStype_t type, uint8_t* p, size_t len) {
   switch (type) {
     case WStype_CONNECTED:
-      wsConnected = true;
       Serial.printf("[ws] Connected to %s:%d/device\n", SERVER_HOST, SERVER_PORT);
       break;
 
     case WStype_DISCONNECTED:
-      wsConnected = false;
       Serial.println("[ws] Disconnected");
-      break;
-
-    case WStype_TEXT: {
-      // Incoming command from server (relayed from UI or Telegram /water)
-      StaticJsonDocument<128> doc;
-      DeserializationError err = deserializeJson(doc, payload, length);
-      if (!err && doc["cmd"] == "water") {
-        Serial.println("[ws] Received manual water command");
-        manualWaterRequested = true;
-      }
-      break;
-    }
-
-    case WStype_ERROR:
-      Serial.println("[ws] Error");
       break;
 
     default:
@@ -215,22 +169,27 @@ void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
 }
 
 // ── JSON send ────────────────────────────────────────────────────────────────
-void sendData(int soilPct, int tankPct, float temp, float hum, bool pump,
+void sendJson(int soilPct, int tankPct, float temp, float hum,
               int soilRaw, int tankRaw) {
-  if (!wsConnected) return;
+  if (!wsClient.isConnected()) return;
 
   StaticJsonDocument<256> doc;
   doc["soil"]    = soilPct;
   doc["tank"]    = tankPct;
   doc["temp"]    = serialized(String(temp, 1));
   doc["hum"]     = serialized(String(hum, 1));
-  doc["pump"]    = pump;
+  doc["pump"]    = 0;
   doc["soilRaw"] = soilRaw;
   doc["tankRaw"] = tankRaw;
 
   String out;
   serializeJson(doc, out);
   wsClient.sendTXT(out);
+}
+
+void sendData(int soilPct, int tankPct, float temp, float hum,
+              int soilRaw, int tankRaw) {
+  sendJson(soilPct, tankPct, temp, hum, soilRaw, tankRaw);
 }
 
 // ── Serial calibration ───────────────────────────────────────────────────────
@@ -266,13 +225,10 @@ void setup() {
 
   // Outputs
   pinMode(PIN_SOIL_PWR,  OUTPUT);
-  pinMode(PIN_RELAY,     OUTPUT);
   pinMode(PIN_LED_GREEN, OUTPUT);
   pinMode(PIN_LED_YELLOW,OUTPUT);
   pinMode(PIN_LED_RED,   OUTPUT);
 
-  // Relay default HIGH = open (pump off). Set immediately to avoid spurious activation.
-  digitalWrite(PIN_RELAY, HIGH);
   digitalWrite(PIN_SOIL_PWR, LOW);
 
   loadCalibration();
@@ -282,16 +238,39 @@ void setup() {
 
   // WebSocketsClient: host, port, path
   wsClient.begin(SERVER_HOST, SERVER_PORT, "/device");
-  wsClient.onEvent(wsEvent);
+  wsClient.onEvent(onWs);
   // Reconnect automatically every 5 s if disconnected
   wsClient.setReconnectInterval(5000);
 
-  Serial.println("[boot] Ready. Calibration: d=dry w=wet e=empty f=full");
+  Serial.println("Calibrate: d=soil dry, w=soil wet, e=tank empty, f=tank full");
 }
 
 // ── Loop ─────────────────────────────────────────────────────────────────────
 void loop() {
   wsClient.loop();  // must be called frequently for WebSocket keepalive
+
+  // ── WiFi reconnect check (reconnect if disconnected for 15 s) ─────────────
+  static unsigned long lastWifiConnectedMs = 0;
+  static bool wifiWasConnected = true;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiWasConnected) {
+      Serial.printf("\n[wifi] Connected, IP: %s\n", WiFi.localIP().toString().c_str());
+      wifiWasConnected = true;
+    }
+    lastWifiConnectedMs = millis();
+  } else {
+    if (wifiWasConnected) {
+      wifiWasConnected = false;
+      lastWifiConnectedMs = millis();
+      Serial.println("\n[wifi] Connection lost");
+    }
+    if (millis() - lastWifiConnectedMs >= 15000UL) {
+      Serial.println("[wifi] Disconnected for 15 s, calling WiFi.reconnect()");
+      WiFi.reconnect();
+      lastWifiConnectedMs = millis();
+    }
+  }
 
   unsigned long now = millis();
 
@@ -313,44 +292,14 @@ void loop() {
     handleCalibration(cmd, soilRaw, tankRaw);
   }
 
-  // ── Pump: stop if run duration exceeded ───────────────────────────────────
-  if (pumpActive && (now - pumpStartMs >= PUMP_RUN_MS)) {
-    stopPump();
-  }
-
-  // ── Pump: hard stop if tank critically low ────────────────────────────────
-  if (pumpActive && tankPct <= TANK_HARD_STOP) {
-    Serial.println("[pump] Hard stop: tank critically low");
-    stopPump();
-  }
-
-  // ── Manual water command (from WebSocket) ─────────────────────────────────
-  if (manualWaterRequested) {
-    manualWaterRequested = false;
-    if (tankPct > TANK_HARD_STOP) {
-      if (!pumpActive) startPump();
-    } else {
-      Serial.println("[pump] Manual cmd rejected: tank too low");
-    }
-  }
-
-  // ── Auto-water logic ──────────────────────────────────────────────────────
-  if (!pumpActive) {
-    bool lockoutExpired = (lastPumpMs == 0) || (now - lastPumpMs >= PUMP_LOCKOUT_MS);
-    if (soilPct < SOIL_DRY_PCT && tankPct > TANK_LOW_PCT && lockoutExpired) {
-      startPump();
-    }
-  }
-
   // ── LED update ────────────────────────────────────────────────────────────
   updateLEDs(soilPct, tankPct);
 
   // ── Send JSON every SEND_INTERVAL_MS ─────────────────────────────────────
   if (now - lastSendMs >= SEND_INTERVAL_MS) {
     lastSendMs = now;
-    sendData(soilPct, tankPct, temp, hum, pumpActive, soilRaw, tankRaw);
-    Serial.printf("[data] soil=%d%% (%d) tank=%d%% (%d) temp=%.1f hum=%.1f pump=%s\n",
-                  soilPct, soilRaw, tankPct, tankRaw, temp, hum,
-                  pumpActive ? "ON" : "off");
+    sendJson(soilPct, tankPct, temp, hum, soilRaw, tankRaw);
+    Serial.printf("[data] soil=%d%% (%d) tank=%d%% (%d) temp=%.1f hum=%.1f\n",
+                  soilPct, soilRaw, tankPct, tankRaw, temp, hum);
   }
 }
