@@ -6,7 +6,7 @@
  *
  * Features:
  *   - /start, /status, /water, /history commands
- *   - Dry-soil, low-tank, pump-ran alerts with 3-hour per-type cooldown
+ *   - Dry-soil and low-tank alerts with 3-hour per-type cooldown
  *   - Auto-discovers owner: first chat to message the bot becomes owner
  *   - Owner persisted in server/data/owner.json across restarts
  */
@@ -127,7 +127,7 @@ async function handleUpdate(update) {
   // Auto-register first ever user as owner
   if (!ownerChatId) {
     saveOwner(chatId);
-    await sendMessage(chatId, '👋 I\'ve registered you as my owner! Use /status, /water, or /history.');
+    await sendMessage(chatId, "👋 I've registered you as my owner! Commands: /status /history");
     return;
   }
 
@@ -138,7 +138,7 @@ async function handleUpdate(update) {
   }
 
   if (text === '/start' || text.startsWith('/start ')) {
-    await sendMessage(chatId, '🌱 Living Plant bot is running!\nCommands:\n  /status — current readings\n  /water — trigger pump\n  /history — last 10 readings');
+    await sendMessage(chatId, '🌱 Living Plant bot is running!\nCommands: /status /history');
 
   } else if (text === '/status') {
     if (!latestReading) {
@@ -153,19 +153,13 @@ async function handleUpdate(update) {
         `Soil:  ${r.soil}%\n` +
         `Tank:  ${r.tank}%\n` +
         `Temp:  ${r.temp}°C\n` +
-        `Hum:   ${r.hum}%\n` +
-        `Pump:  ${r.pump ? '💧 ON' : 'off'}` +
+        `Hum:   ${r.hum}%` +
         predLine
       );
     }
 
   } else if (text === '/water') {
-    if (deviceSendFn) {
-      deviceSendFn(JSON.stringify({ cmd: 'water' }));
-      await sendMessage(chatId, '💧 Water command sent to device!');
-    } else {
-      await sendMessage(chatId, '⚠️ Device not connected — cannot water remotely.');
-    }
+    await sendMessage(chatId, 'I have no pump. Please water me by hand.');
 
   } else if (text === '/history') {
     const hist = getHistory(24).slice(-10);
@@ -180,7 +174,7 @@ async function handleUpdate(update) {
     await sendMessage(chatId, '📊 Last readings:\n' + lines.join('\n'));
 
   } else {
-    await sendMessage(chatId, '❓ Unknown command. Try /status /water /history');
+    await sendMessage(chatId, '❓ Unknown command. Commands: /status /history');
   }
 }
 

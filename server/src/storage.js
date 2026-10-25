@@ -35,10 +35,12 @@ function loadHistory() {
   }
 }
 
-/** Write history array to disk as compact JSON */
+/** Write history array to disk safely: write to a temp file, then rename */
 function saveHistory(history) {
   ensureDir();
-  fs.writeFileSync(HISTORY_FILE, JSON.stringify(history), 'utf8');
+  const tmpFile = path.join(DATA_DIR, 'history.json.tmp');
+  fs.writeFileSync(tmpFile, JSON.stringify(history), 'utf8');
+  fs.renameSync(tmpFile, HISTORY_FILE);
 }
 
 /**
@@ -71,6 +73,17 @@ function getHistory(hours = 24) {
 }
 
 /**
+ * Return all readings within the last `minutes` minutes.
+ *
+ * @param {number} minutes
+ * @returns {Array<object>}
+ */
+function getHistoryMinutes(minutes = 60) {
+  const cutoff = Date.now() - minutes * 60 * 1000;
+  return loadHistory().filter(r => r.ts >= cutoff);
+}
+
+/**
  * Return [{ts, soil}] slices for use by predict.js.
  *
  * @param {number} hours  — how far back to look (default 1 h for regression)
@@ -80,4 +93,4 @@ function getRecentReadings(hours = 1) {
   return getHistory(hours).map(r => ({ ts: r.ts, soil: r.soil }));
 }
 
-module.exports = { appendReading, getHistory, getRecentReadings };
+module.exports = { appendReading, getHistory, getHistoryMinutes, getRecentReadings };
