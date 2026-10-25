@@ -162,6 +162,117 @@
 <script>
 'use strict';
 
+// ── History Chart ─────────────────────────────────────────────────────────────
+const chartCanvas = document.getElementById('history-chart');
+const chartCtx    = chartCanvas ? chartCanvas.getContext('2d') : null;
+let historyPoints = [];
+
+function resizeChartCanvas() {
+  if (!chartCanvas) return;
+  const rect = chartCanvas.getBoundingClientRect();
+  const dpr  = window.devicePixelRatio || 1;
+  chartCanvas.width  = Math.max(Math.round(rect.width * dpr), 200);
+  chartCanvas.height = Math.max(Math.round(rect.height * dpr), 80);
+}
+
+function renderChart() {
+  if (!chartCanvas || !chartCtx) return;
+  const w   = chartCanvas.width;
+  const h   = chartCanvas.height;
+  const ctx = chartCtx;
+  const dpr = window.devicePixelRatio || 1;
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#161b22';
+  ctx.fillRect(0, 0, w, h);
+
+  const padLeft   = 28 * dpr;
+  const padRight  = 8 * dpr;
+  const padTop    = 8 * dpr;
+  const padBottom = 16 * dpr;
+  const plotW     = w - padLeft - padRight;
+  const plotH     = h - padTop - padBottom;
+
+  // Grid lines: 100%, 50%, 0%
+  ctx.lineWidth    = 1 * dpr;
+  ctx.font         = `${8 * dpr}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.fillStyle    = '#6e7681';
+  ctx.textAlign    = 'right';
+  ctx.textBaseline = 'middle';
+
+  const gridSteps = [100, 50, 0];
+  gridSteps.forEach(pct => {
+    const y = padTop + (1 - pct / 100) * plotH;
+    ctx.strokeStyle = pct === 0 ? '#30363d' : '#21262d';
+    ctx.beginPath();
+    ctx.moveTo(padLeft, y);
+    ctx.lineTo(w - padRight, y);
+    ctx.stroke();
+    ctx.fillText(`${pct}%`, padLeft - 4 * dpr, y);
+  });
+
+  const now = Date.now();
+  const oneHour = 60 * 60 * 1000;
+  const minT = now - oneHour;
+
+  // Keep points from the last hour
+  const pts = historyPoints.filter(p => p.ts >= minT && p.ts <= now + 5000);
+
+  if (pts.length < 2) {
+    ctx.fillStyle = '#8b949e';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pts.length === 0 ? 'No history yet' : 'Collecting points…', padLeft + plotW / 2, padTop + plotH / 2);
+    return;
+  }
+
+  function drawSeries(key, color) {
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    let started = false;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const val = p[key];
+      if (val == null) continue;
+      const x = padLeft + Math.max(0, Math.min(1, (p.ts - minT) / oneHour)) * plotW;
+      const y = padTop + (1 - Math.max(0, Math.min(100, val)) / 100) * plotH;
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+  }
+
+  drawSeries('tank', '#388bfd');
+  drawSeries('soil', '#3fb950');
+}
+
+function appendHistoryPoint(p) {
+  historyPoints.push(p);
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  historyPoints = historyPoints.filter(item => item.ts >= cutoff);
+  renderChart();
+}
+
+function loadHistory() {
+  fetch('/api/history?minutes=60')
+    .then(res => res.json())
+    .then(data => {
+      if (Array.isArray(data)) {
+        historyPoints = data;
+        renderChart();
+      }
+    })
+    .catch(err => console.warn('[ui] Error loading history:', err));
+}
+
 // ── Three.js Scene Setup ────────────────────────────────────────────────────
 const canvas   = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -401,117 +512,6 @@ function connectWS() {
     try { data = JSON.parse(evt.data); } catch { return; }
     updateUI(data);
   });
-}
-
-// ── History Chart ─────────────────────────────────────────────────────────────
-const chartCanvas = document.getElementById('history-chart');
-const chartCtx    = chartCanvas ? chartCanvas.getContext('2d') : null;
-let historyPoints = [];
-
-function resizeChartCanvas() {
-  if (!chartCanvas) return;
-  const rect = chartCanvas.getBoundingClientRect();
-  const dpr  = window.devicePixelRatio || 1;
-  chartCanvas.width  = Math.max(Math.round(rect.width * dpr), 200);
-  chartCanvas.height = Math.max(Math.round(rect.height * dpr), 80);
-}
-
-function renderChart() {
-  if (!chartCanvas || !chartCtx) return;
-  const w   = chartCanvas.width;
-  const h   = chartCanvas.height;
-  const ctx = chartCtx;
-  const dpr = window.devicePixelRatio || 1;
-
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = '#161b22';
-  ctx.fillRect(0, 0, w, h);
-
-  const padLeft   = 28 * dpr;
-  const padRight  = 8 * dpr;
-  const padTop    = 8 * dpr;
-  const padBottom = 16 * dpr;
-  const plotW     = w - padLeft - padRight;
-  const plotH     = h - padTop - padBottom;
-
-  // Grid lines: 100%, 50%, 0%
-  ctx.lineWidth    = 1 * dpr;
-  ctx.font         = `${8 * dpr}px 'Segoe UI', system-ui, sans-serif`;
-  ctx.fillStyle    = '#6e7681';
-  ctx.textAlign    = 'right';
-  ctx.textBaseline = 'middle';
-
-  const gridSteps = [100, 50, 0];
-  gridSteps.forEach(pct => {
-    const y = padTop + (1 - pct / 100) * plotH;
-    ctx.strokeStyle = pct === 0 ? '#30363d' : '#21262d';
-    ctx.beginPath();
-    ctx.moveTo(padLeft, y);
-    ctx.lineTo(w - padRight, y);
-    ctx.stroke();
-    ctx.fillText(`${pct}%`, padLeft - 4 * dpr, y);
-  });
-
-  const now = Date.now();
-  const oneHour = 60 * 60 * 1000;
-  const minT = now - oneHour;
-
-  // Keep points from the last hour
-  const pts = historyPoints.filter(p => p.ts >= minT && p.ts <= now + 5000);
-
-  if (pts.length < 2) {
-    ctx.fillStyle = '#8b949e';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(pts.length === 0 ? 'No history yet' : 'Collecting points…', padLeft + plotW / 2, padTop + plotH / 2);
-    return;
-  }
-
-  function drawSeries(key, color) {
-    ctx.beginPath();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5 * dpr;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-
-    let started = false;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const val = p[key];
-      if (val == null) continue;
-      const x = padLeft + Math.max(0, Math.min(1, (p.ts - minT) / oneHour)) * plotW;
-      const y = padTop + (1 - Math.max(0, Math.min(100, val)) / 100) * plotH;
-      if (!started) {
-        ctx.moveTo(x, y);
-        started = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-  }
-
-  drawSeries('tank', '#388bfd');
-  drawSeries('soil', '#3fb950');
-}
-
-function appendHistoryPoint(p) {
-  historyPoints.push(p);
-  const cutoff = Date.now() - 60 * 60 * 1000;
-  historyPoints = historyPoints.filter(item => item.ts >= cutoff);
-  renderChart();
-}
-
-function loadHistory() {
-  fetch('/api/history?minutes=60')
-    .then(res => res.json())
-    .then(data => {
-      if (Array.isArray(data)) {
-        historyPoints = data;
-        renderChart();
-      }
-    })
-    .catch(err => console.warn('[ui] Error loading history:', err));
 }
 
 // ── UI Update ─────────────────────────────────────────────────────────────────

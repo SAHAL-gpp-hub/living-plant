@@ -65,6 +65,7 @@ const wss = new WebSocketServer({ server: httpServer });
 let deviceClient = null;
 let deviceOnline = false;
 let deviceWatchdogTimer = null;
+let latestEnriched = null;
 
 function resetDeviceWatchdog() {
   if (deviceWatchdogTimer) {
@@ -123,6 +124,7 @@ wss.on('connection', (ws, req) => {
 
       // Enrich the payload with the prediction before forwarding to browsers
       const enriched = { ...data, online: true, predictHours };
+      latestEnriched = enriched;
       updateLatestReading(enriched);
       broadcastToUI(JSON.stringify(enriched));
 
@@ -152,6 +154,11 @@ wss.on('connection', (ws, req) => {
   } else if (urlPath === '/ui') {
     uiClients.add(ws);
     console.log(`[ws] UI client connected (total: ${uiClients.size})`);
+
+    // Immediately push latest known device state to newly connected client
+    if (latestEnriched && ws.readyState === 1) {
+      ws.send(JSON.stringify(latestEnriched));
+    }
 
     ws.on('close', () => {
       uiClients.delete(ws);
