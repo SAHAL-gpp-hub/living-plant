@@ -41,21 +41,28 @@ const httpServer = http.createServer((req, res) => {
     return;
   }
 
-  // Only serve the single-page app; everything else is 404
-  if (pathname === '/' || pathname === '/index.html') {
-    fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err, data) => {
-      if (err) {
-        res.writeHead(500);
-        res.end('Internal error');
-        return;
-      }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(data);
-    });
-  } else {
-    res.writeHead(404);
-    res.end('Not found');
+  // Static file serving from server/public/
+  const safePath = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
+  const targetPath = safePath === '/' ? 'index.html' : safePath;
+  const filePath = path.join(PUBLIC_DIR, targetPath);
+
+  if (filePath.startsWith(PUBLIC_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeTypes = {
+      '.html': 'text/html; charset=utf-8',
+      '.js':   'application/javascript; charset=utf-8',
+      '.css':  'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg':  'image/svg+xml',
+      '.png':  'image/png',
+    };
+    res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(res);
+    return;
   }
+
+  res.writeHead(404);
+  res.end('Not found');
 });
 
 // ── WebSocket server ─────────────────────────────────────────────────────────
